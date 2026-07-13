@@ -557,7 +557,9 @@ function stepHouse(t, dt) {
 // ---- モブ (羊/住民) ----
 // ?mobs=sheep01(バグ羊) | sheep(修正版) | villager(住民+家)
 // mode=mob と組み合わせて使う (カメラはモブを追う)
-const MOBS = P.get('mobs') || '';
+// 公開版は既定で全部入り (家+羊+住民)。?mobs=none で無し、sheep01等も指定可
+let MOBS = P.get('mobs') !== null ? P.get('mobs') : 'all';
+if (MOBS === 'none') MOBS = '';
 const mobList = [];
 function boxMesh(w, h, d, color) {
   return new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
