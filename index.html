@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>AICRAFT — AI(Claude Code)が全部作ったボクセルサンドボックス</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #000; overflow: hidden; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-family: "Yu Gothic", sans-serif; }
+  #cross { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+           color: #fff; font-size: 28px; text-shadow: 0 0 4px #000; }
+  #hotbar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+            display: flex; gap: 6px; }
+  .slot { width: 64px; height: 64px; border: 3px solid rgba(255,255,255,.5);
+          background: rgba(0,0,0,.35); border-radius: 6px; display: flex;
+          align-items: center; justify-content: center; }
+  .slot.sel { border-color: #fff; background: rgba(255,255,255,.15); }
+  .slot canvas { width: 44px; height: 44px; image-rendering: pixelated; }
+  #logo { position: absolute; top: 14px; left: 18px; color: #fff; font-weight: bold;
+          font-size: 26px; text-shadow: 2px 2px 0 rgba(0,0,0,.6); opacity: .9; }
+  #ver  { position: absolute; top: 48px; left: 19px; color: #ffd93d; font-size: 17px;
+          text-shadow: 1px 1px 0 rgba(0,0,0,.6); }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="logo">⛏ AICRAFT</div>
+  <div id="ver"></div>
+  <div id="cross">+</div>
+  <div id="hotbar"></div>
+</div>
+<div id="title">
+  <div id="titlecard">
+    <h1>⛏ AICRAFT</h1>
+    <p class="sub">AI (Claude Code) が全部書いたボクセルサンドボックス</p>
+    <div id="controls">
+      <div>🖱 マウス — 視点</div><div>WASD — 移動</div>
+      <div>左クリック — 掘る</div><div>右クリック — 置く</div>
+      <div>Space — ジャンプ</div><div>1〜6 — ブロック選択</div>
+    </div>
+    <button id="playbtn">▶ あそぶ</button>
+    <p id="mobilenote" style="display:none">スマホは観賞モード(自動デモ)です。<br>操作して遊ぶのはPCでどうぞ</p>
+    <p class="foot">
+      制作の全記録はYouTubeで:
+      <a href="https://www.youtube.com/@rubinnorutubo" target="_blank">ルビンの壺研究所</a><br>
+      <span class="tiny">バグも含めて作品です。コードは1行も人間が書いていません。</span>
+    </p>
+  </div>
+</div>
+<style>
+  #title { position: fixed; inset: 0; background: rgba(8, 12, 24, .82);
+           display: flex; align-items: center; justify-content: center; z-index: 10;
+           font-family: "Yu Gothic", sans-serif; }
+  #titlecard { text-align: center; color: #fff; background: rgba(16, 22, 40, .92);
+               border: 2px solid rgba(255,255,255,.25); border-radius: 18px;
+               padding: 36px 48px; max-width: 560px; }
+  #titlecard h1 { font-size: 52px; letter-spacing: 4px; margin-bottom: 6px; }
+  #titlecard .sub { color: #9fb4d8; margin-bottom: 22px; font-size: 15px; }
+  #controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px;
+              text-align: left; font-size: 15px; color: #d8e2f2;
+              background: rgba(0,0,0,.3); border-radius: 10px; padding: 14px 20px;
+              margin-bottom: 22px; }
+  #playbtn { font-size: 22px; font-weight: bold; padding: 12px 58px; cursor: pointer;
+             border: none; border-radius: 10px; background: #57c98a; color: #08331c; }
+  #playbtn:hover { background: #6fe0a2; }
+  #mobilenote { color: #ffd93d; font-size: 14px; margin-top: 10px; line-height: 1.7; }
+  #titlecard .foot { margin-top: 20px; font-size: 13px; color: #8a97b5; line-height: 1.8; }
+  #titlecard .foot a { color: #7db8ff; }
+  #titlecard .tiny { font-size: 11px; color: #667099; }
+</style>
+<script src="lib/three.min.js"></script>
+<script>
+'use strict';
+// AICRAFT: マイクラ風ボクセルサンドボックス (Claude Code製・依存はthree.jsのみ)
+// ?v=01|05|10   開発段階 (01=惨状 / 05=中間 / 10=完成) 既定10
+// ?mode=demo    自動デモ (録画用・決定的)。無指定はポインタロック操作(WASD+クリック)
+// ?seed=7 &w=1920&h=1080
+const P = new URLSearchParams(location.search);
+// スマホ(タッチ端末)は自動デモ=観賞モードに切り替え
+const IS_TOUCH = window.matchMedia('(pointer: coarse)').matches;
+if (IS_TOUCH && !P.get('mode')) location.replace(location.pathname + '?mode=demo');
+const VER = P.get('v') || '10';
+const MODE = P.get('mode') || 'play';   // play | demo | house(全自動建築デモ)
+const BIOME = P.get('biome') || 'plains'; // plains | snow
+const SEED = parseInt(P.get('seed') || '7');
+const SKIP = parseFloat(P.get('skip') || '0');
+
+// ---- 決定的乱数 ----
+let _s = SEED >>> 0;
+function rng() {
+  _s = (_s + 0x6D2B79F5) >>> 0;
+  let t = _s;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+// 2D値ノイズ (地形用・決定的)
+function noise2(x, z) {
+  const xi = Math.floor(x), zi = Math.floor(z);
+  const h = (a, b) => {
+    let n = (a * 374761393 + b * 668265263 + SEED * 1442695041) >>> 0;
+    n = (n ^ (n >>> 13)) >>> 0;
+    n = Math.imul(n, 1274126177) >>> 0;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const fx = x - xi, fz = z - zi;
+  const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+  return (h(xi, zi) * (1 - sx) + h(xi + 1, zi) * sx) * (1 - sz)
+       + (h(xi, zi + 1) * (1 - sx) + h(xi + 1, zi + 1) * sx) * sz;
+}
+
+// ---- ワールド ----
+const W = 48, D = 48, H = 40;         // x,z,y上限
+const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WOOD = 4, LEAF = 5, PLANK = 6;
+const blocks = new Uint8Array(W * H * D);
+const idx = (x, y, z) => x + z * W + y * W * D;
+const inW = (x, y, z) => x >= 0 && x < W && y >= 0 && y < H && z >= 0 && z < D;
+const getB = (x, y, z) => inW(x, y, z) ? blocks[idx(x, y, z)] : AIR;
+
+function genWorld() {
+  for (let x = 0; x < W; x++) for (let z = 0; z < D; z++) {
+    let hgt = Math.floor(
+      6 + noise2(x / 14, z / 14) * 10 + noise2(x / 5 + 40, z / 5 + 40) * 3);
+    if (VER === '01') {
+      // v0.1: 地形生成がバグって縞々の崖と空中ブロック
+      if ((x + z) % 7 === 0) hgt += 12;
+      if (x % 11 === 0) hgt = 2;
+    }
+    for (let y = 0; y <= hgt; y++) {
+      let b = y === hgt ? GRASS : (y >= hgt - 3 ? DIRT : STONE);
+      if (VER === '01' && (x * 31 + z * 17 + y) % 13 === 0) b = AIR; // 穴だらけ
+      blocks[idx(x, y, z)] = b;
+    }
+    // v0.1は空中に謎の浮遊ブロック
+    if (VER === '01' && rng() < 0.05) blocks[idx(x, Math.min(H - 1, hgt + 6), z)] = STONE;
+  }
+  // 木 (v01は幹だけ・葉が地面に埋まるバグ再現 / v05以降はまとも)
+  let trees = 0;
+  for (let i = 0; i < 500 && trees < 14; i++) {
+    const x = 3 + Math.floor(rng() * (W - 6)), z = 3 + Math.floor(rng() * (D - 6));
+    let y = H - 1; while (y > 0 && getB(x, y, z) === AIR) y--;
+    if (getB(x, y, z) !== GRASS) continue;
+    const th = 4 + Math.floor(rng() * 2);
+    for (let k = 1; k <= th; k++) blocks[idx(x, y + k, z)] = WOOD;
+    if (VER !== '01') {
+      for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++)
+        for (let dy = 0; dy <= 2; dy++) {
+          if (Math.abs(dx) + Math.abs(dz) + dy > 4) continue;
+          const lx = x + dx, ly = y + th + dy, lz = z + dz;
+          if (inW(lx, ly, lz) && getB(lx, ly, lz) === AIR)
+            blocks[idx(lx, ly, lz)] = LEAF;
+        }
+    } else {
+      // v0.1: 葉が幹の根本に生成されるバグ
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++)
+        if (inW(x + dx, y, z + dz) && getB(x + dx, y, z + dz) === AIR)
+          blocks[idx(x + dx, y, z + dz)] = LEAF;
+    }
+    trees++;
+  }
+}
+
+// ---- テクスチャ (16x16 手続き生成・ドット絵風) ----
+function makeTex(base, spots, spotCol, opts) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 16;
+  const g = c.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 16, 16);
+  let s = 12345;
+  const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  g.fillStyle = spotCol;
+  for (let i = 0; i < spots; i++)
+    g.fillRect(Math.floor(r() * 16), Math.floor(r() * 16), 1 + (r() < .3 ? 1 : 0), 1);
+  if (opts === 'wood') {
+    g.fillStyle = 'rgba(0,0,0,.25)';
+    for (const x of [3, 8, 13]) g.fillRect(x, 0, 1, 16);
+  }
+  if (opts === 'grassSide') {
+    g.fillStyle = '#5cb040'; g.fillRect(0, 0, 16, 4);
+    g.fillStyle = '#4a9834';
+    for (let i = 0; i < 8; i++) g.fillRect(i * 2, 3 + (i % 2), 1, 2);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter;
+  return t;
+}
+// v0.1はテクスチャ崩壊 (ド派手な単色)
+const MATS = {};
+function buildMats() {
+  const lam = (t) => new THREE.MeshLambertMaterial({ map: t });
+  if (VER === '01') {
+    MATS[GRASS] = new THREE.MeshLambertMaterial({ color: 0xff00ff });
+    MATS[DIRT]  = new THREE.MeshLambertMaterial({ color: 0x00ffff });
+    MATS[STONE] = new THREE.MeshLambertMaterial({ color: 0x808080 });
+    MATS[WOOD]  = new THREE.MeshLambertMaterial({ color: 0xffff00 });
+    MATS[LEAF]  = new THREE.MeshLambertMaterial({ color: 0x00ff00 });
+    MATS[PLANK] = new THREE.MeshLambertMaterial({ color: 0xff8800 });
+  } else if (BIOME === 'snow') {
+    // 雪国バイオーム: 草の上面と葉が雪化粧
+    MATS[GRASS] = [
+      lam(makeTex('#7a5230', 40, '#6a4426', 'grassSide')),
+      lam(makeTex('#eef3f8', 40, '#d9e4ee')),              // 雪の上面
+      lam(makeTex('#7a5230', 40, '#6a4426')),
+    ];
+    MATS[DIRT]  = lam(makeTex('#7a5230', 40, '#6a4426'));
+    MATS[STONE] = lam(makeTex('#9aa4ac', 45, '#87929a'));
+    MATS[LEAF]  = lam(makeTex('#e6eef6', 55, '#d2dfec'));  // 雪をかぶった葉
+    MATS[WOOD]  = lam(makeTex('#6f4f28', 20, '#5f421f', 'wood'));
+    MATS[PLANK] = lam(makeTex('#b08b4f', 25, '#9c7942', 'wood'));
+  } else {
+    MATS[GRASS] = [
+      lam(makeTex('#7a5230', 40, '#6a4426', 'grassSide')), // side
+      lam(makeTex('#5cb040', 50, '#4a9834')),              // top
+      lam(makeTex('#7a5230', 40, '#6a4426')),              // bottom
+    ];
+    MATS[DIRT]  = lam(makeTex('#7a5230', 40, '#6a4426'));
+    MATS[STONE] = lam(makeTex('#8a8a8a', 45, '#767676'));
+    MATS[LEAF]  = VER === '05'
+      ? new THREE.MeshLambertMaterial({ color: 0x9a5fd0 })  // v0.5: 葉だけ直し忘れ(紫)
+      : lam(makeTex('#3f8f2f', 60, '#357a26'));
+    MATS[WOOD]  = lam(makeTex('#8a6432', 20, '#7a5528', 'wood'));
+    MATS[PLANK] = lam(makeTex('#b08b4f', 25, '#9c7942', 'wood'));
+  }
+}
+
+// ---- レンダリング (面カリングして結合ジオメトリ生成) ----
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(
+  VER === '01' ? 0x220033 : VER === '05' ? 0xcdd985 :
+  BIOME === 'snow' ? 0xdfe9f5 : 0x8fd0ff); // v0.5=黄ばみ空 / 雪=白い空
+scene.fog = new THREE.Fog(scene.background, 40, 110);
+const camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 300);
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+function fitScreen() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+fitScreen();
+window.addEventListener('resize', fitScreen);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7);
+sun.position.set(30, 60, 20);
+scene.add(sun);
+
+let worldGroup = null;
+const FACES = [
+  { dir: [1, 0, 0],  corners: [[1,1,1],[1,0,1],[1,1,0],[1,0,0]], mi: 0 },
+  { dir: [-1, 0, 0], corners: [[0,1,0],[0,0,0],[0,1,1],[0,0,1]], mi: 0 },
+  { dir: [0, 1, 0],  corners: [[0,1,1],[1,1,1],[0,1,0],[1,1,0]], mi: 1 },
+  { dir: [0, -1, 0], corners: [[0,0,0],[1,0,0],[0,0,1],[1,0,1]], mi: 2 },
+  { dir: [0, 0, 1],  corners: [[0,1,1],[0,0,1],[1,1,1],[1,0,1]], mi: 0 },
+  { dir: [0, 0, -1], corners: [[1,1,0],[1,0,0],[0,1,0],[0,0,0]], mi: 0 },
+];
+function rebuildWorld() {
+  if (worldGroup) { scene.remove(worldGroup); worldGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  worldGroup = new THREE.Group();
+  // タイプ×(草だけ面別)ごとに頂点を集める
+  const buckets = {};
+  const key = (b, mi) => b === GRASS && VER !== '01' ? `g${mi}` : `b${b}`;
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    const b = blocks[idx(x, y, z)];
+    if (b === AIR) continue;
+    for (const f of FACES) {
+      if (getB(x + f.dir[0], y + f.dir[1], z + f.dir[2]) !== AIR) continue;
+      const k = key(b, f.mi);
+      if (!buckets[k]) buckets[k] = { pos: [], norm: [], uv: [], b, mi: f.mi };
+      const B = buckets[k];
+      const base = B.pos.length / 3;
+      for (const c of f.corners) {
+        B.pos.push(x + c[0], y + c[1], z + c[2]);
+        B.norm.push(...f.dir);
+      }
+      B.uv.push(0, 1, 0, 0, 1, 1, 1, 0);
+      // 2三角形 (index相当を展開: 0,1,2 / 2,1,3)
+      B.idx = B.idx || [];
+      B.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+    }
+  }
+  for (const k in buckets) {
+    const B = buckets[k];
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(B.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(B.norm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(B.uv, 2));
+    g.setIndex(B.idx);
+    let mat = MATS[B.b];
+    if (Array.isArray(mat)) mat = mat[B.mi];
+    worldGroup.add(new THREE.Mesh(g, mat));
+  }
+  scene.add(worldGroup);
+}
+
+// ---- プレイヤー/物理 ----
+const player = { pos: new THREE.Vector3(W / 2 + .5, 24, D / 2 + 4.5), vel: new THREE.Vector3(), yaw: 0, pitch: 0, onGround: false };
+function groundH(x, z) {
+  const xi = Math.floor(x), zi = Math.floor(z);
+  for (let y = H - 1; y >= 0; y--) if (getB(xi, y, zi) !== AIR) return y + 1;
+  return 0;
+}
+function stepPhysics(dt, moveF, moveS, jump) {
+  const sp = 5.2;
+  const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
+  player.vel.x = (-sin * moveF + cos * moveS) * sp;
+  player.vel.z = (-cos * moveF - sin * moveS) * sp;
+  if (VER === '01') {
+    // v0.1: 重力が逆…はやりすぎなので「たまに吹っ飛ぶ」
+    player.vel.y -= 22 * dt;
+    if (Math.random() < 0.005) player.vel.y = 14;
+  } else {
+    player.vel.y -= 22 * dt;
+  }
+  if (jump && player.onGround) player.vel.y = 8.2;
+  player.pos.x += player.vel.x * dt;
+  player.pos.z += player.vel.z * dt;
+  player.pos.y += player.vel.y * dt;
+  const gh = groundH(player.pos.x, player.pos.z);
+  player.onGround = false;
+  if (player.pos.y <= gh + 1.62) {           // 目線高さ1.62
+    if (VER === '01' && Math.floor(player.pos.x * 3 + player.pos.z) % 9 === 0) {
+      // v0.1: たまに地面をすり抜ける
+    } else {
+      player.pos.y = gh + 1.62;
+      player.vel.y = 0;
+      player.onGround = true;
+    }
+  }
+  if (player.pos.y < -20) { player.pos.set(W / 2, 30, D / 2); player.vel.set(0, 0, 0); } // 奈落から復帰
+  player.pos.x = Math.max(1, Math.min(W - 1, player.pos.x));
+  player.pos.z = Math.max(1, Math.min(D - 1, player.pos.z));
+}
+
+// ---- レイキャスト (ブロック破壊/設置) ----
+function raycastBlock(maxDist) {
+  const dir = new THREE.Vector3(0, 0, -1)
+    .applyEuler(new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ'));
+  const p = player.pos.clone();
+  let last = null;
+  for (let d = 0; d < maxDist; d += 0.05) {
+    const q = p.clone().addScaledVector(dir, d);
+    const bx = Math.floor(q.x), by = Math.floor(q.y), bz = Math.floor(q.z);
+    if (getB(bx, by, bz) !== AIR)
+      return { hit: [bx, by, bz], prev: last };
+    last = [bx, by, bz];
+  }
+  return null;
+}
+let dirty = false;
+function breakBlock() {
+  const r = raycastBlock(6);
+  if (r) { blocks[idx(...r.hit)] = AIR; dirty = true; stats.broken++; }
+}
+function placeBlock(type) {
+  const r = raycastBlock(6);
+  if (r && r.prev && inW(...r.prev)) { blocks[idx(...r.prev)] = type; dirty = true; stats.placed++; }
+}
+const stats = { broken: 0, placed: 0 };
+
+// ---- HUD ----
+const HOTBAR = [GRASS, DIRT, STONE, WOOD, PLANK, LEAF];
+let selSlot = 4;
+function buildHotbar() {
+  const bar = document.getElementById('hotbar');
+  const names = { 1: '#5cb040', 2: '#7a5230', 3: '#8a8a8a', 4: '#8a6432', 5: '#3f8f2f', 6: '#b08b4f' };
+  HOTBAR.forEach((b, i) => {
+    const s = document.createElement('div');
+    s.className = 'slot' + (i === selSlot ? ' sel' : '');
+    const c = document.createElement('canvas');
+    c.width = c.height = 16;
+    const g = c.getContext('2d');
+    g.fillStyle = VER === '01' ? ['#f0f', '#0ff', '#888', '#ff0', '#f80', '#0f0'][i] : names[b];
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = 'rgba(0,0,0,.2)';
+    for (let k = 0; k < 10; k++) g.fillRect((k * 7) % 16, (k * 5) % 16, 1, 1);
+    s.appendChild(c);
+    bar.appendChild(s);
+  });
+  document.getElementById('ver').textContent =
+    VER === '01' ? 'v0.1 (最初の生成結果)' : VER === '05' ? 'v0.5 (改善中)' : 'v1.0';
+}
+function selectSlot(i) {
+  selSlot = i;
+  document.querySelectorAll('.slot').forEach((el, k) => el.classList.toggle('sel', k === i));
+}
+
+// ---- 操作 (playモード) ----
+const keys = {};
+if (MODE === 'play') {
+  addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code.startsWith('Digit')) {
+      const n = parseInt(e.code.slice(5)) - 1;
+      if (n >= 0 && n < HOTBAR.length) selectSlot(n);
+    }
+  });
+  addEventListener('keyup', e => keys[e.code] = false);
+  renderer.domElement.addEventListener('click', () => renderer.domElement.requestPointerLock());
+  addEventListener('mousemove', e => {
+    if (document.pointerLockElement !== renderer.domElement) return;
+    player.yaw -= e.movementX * 0.0024;
+    player.pitch = Math.max(-1.5, Math.min(1.5, player.pitch - e.movementY * 0.0024));
+  });
+  addEventListener('mousedown', e => {
+    if (document.pointerLockElement !== renderer.domElement) return;
+    if (e.button === 0) breakBlock();
+    else placeBlock(HOTBAR[selSlot]);
+  });
+  addEventListener('contextmenu', e => e.preventDefault());
+}
+
+// ---- 自動デモ (録画用・決定的) ----
+// 0-10s  上空を旋回して全景
+// 10-18s 地上に降りて歩き回る(視点を振る)
+// 18-26s 目の前のブロックを掘る (計8個)
+// 26-40s 板ブロックで小屋の壁を建てる
+// 40s-   完成小屋の周りを旋回
+const demo = { actionTimer: 0 };
+// 中心(tx,tz)を向くyaw: 前方ベクトルは(-sin yaw, -cos yaw)
+function yawTo(fromX, fromZ, tx, tz) {
+  return Math.atan2(-(tx - fromX), -(tz - fromZ));
+}
+// 木の無い平地を探す (top=草 かつ 前方3マスも草・段差1以内)
+function topBlock(x, z) {
+  for (let y = H - 1; y >= 0; y--) { const b = getB(x, y, z); if (b !== AIR) return b; }
+  return AIR;
+}
+function findClearSpot() {
+  const cx = Math.floor(W / 2), cz = Math.floor(D / 2);
+  for (let r = 0; r < 18; r++) {
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const x = cx + dx, z = cz + dz;
+      if (x < 6 || x >= W - 6 || z < 8 || z >= D - 6) continue;
+      const gh = groundH(x, z);
+      let ok = topBlock(x, z) === GRASS;
+      for (let k = 1; k <= 4 && ok; k++) {
+        ok = topBlock(x, z - k) === GRASS && Math.abs(groundH(x, z - k) - gh) <= 1;
+      }
+      if (ok) return { x: x + 0.5, z: z + 0.5 };
+    }
+  }
+  return { x: cx + 0.5, z: cz + 0.5 };
+}
+let SPOT = null;
+function stepDemo(t, dt) {
+  const cx = W / 2, cz = D / 2;
+  player.vel.set(0, 0, 0);
+  if (t < 10) {
+    // 全景旋回 (常に中心を見る)
+    const a = t * 0.32;
+    const r = 30 - t * 1.4;
+    const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+    player.pos.set(x, 24 - t * 0.8, z);
+    player.yaw = yawTo(x, z, cx, cz);
+    player.pitch = -0.5 + t * 0.02;
+  } else if (t < 18) {
+    // 地上散歩: 平地スポットに向かってゆっくり歩く (視点に揺れ)
+    if (!SPOT) SPOT = findClearSpot();
+    const k = (t - 10) / 8;
+    const sx = Math.max(2, SPOT.x - 12), sz = Math.min(D - 2, SPOT.z + 9); // スタート
+    const x = sx + (SPOT.x - sx) * k, z = sz + (SPOT.z - sz) * k;
+    const gh = groundH(x, z);
+    const bob = Math.abs(Math.sin(t * 7)) * 0.09; // 歩行の上下揺れ
+    player.pos.set(x, gh + 1.62 + bob, z);
+    player.yaw = yawTo(x, z, SPOT.x, SPOT.z - 6) + Math.sin(t * 1.6) * 0.35;
+    player.pitch = -0.1 + Math.sin(t * 1.1) * 0.08;
+  } else if (t < 26) {
+    // 採掘: 平地に立ち、目の前の地面を掘る
+    if (!SPOT) SPOT = findClearSpot();
+    const gh = groundH(SPOT.x, SPOT.z);
+    player.pos.set(SPOT.x, gh + 1.62, SPOT.z);
+    player.yaw = Math.sin((t - 18) * 0.5) * 0.3;   // 正面(-Z)基準に首を振る
+    player.pitch = -0.52;
+    demo.actionTimer += dt;
+    if (demo.actionTimer > 0.9) { demo.actionTimer = 0; breakBlock(); }
+  } else if (t < 40) {
+    // 建築: 同じ場所から板ブロックを並べて壁を作る
+    if (!SPOT) SPOT = findClearSpot();
+    const gh = groundH(SPOT.x, SPOT.z);
+    player.pos.set(SPOT.x, gh + 1.62, SPOT.z);
+    const k = t - 26;
+    player.yaw = Math.sin(k * 0.45) * 0.55;
+    player.pitch = -0.46 + Math.sin(k * 0.8) * 0.07; // 射程内で地面/壁に当たる俯角
+    demo.actionTimer += dt;
+    if (demo.actionTimer > 0.62) { demo.actionTimer = 0; placeBlock(PLANK); }
+  } else {
+    // 完成後の旋回 (建てた壁のあたりを見る)
+    if (!SPOT) SPOT = findClearSpot();
+    const tx = SPOT.x, tz = SPOT.z - 3;
+    const a = (t - 40) * 0.3 + 1.2;
+    const x = tx + Math.cos(a) * 17, z = tz + Math.sin(a) * 17;
+    player.pos.set(x, groundH(tx, tz) + 10, z);   // 樹冠より上から見下ろす
+    player.yaw = yawTo(x, z, tx, tz);
+    player.pitch = -0.44;
+  }
+}
+
+// ---- 全自動建築デモ (mode=house): AIが家を建てるタイムラプス ----
+const house = { plan: null, placed: 0, timer: 0, cx: 0, cz: 0, gy: 0 };
+function buildHousePlan() {
+  if (!SPOT) SPOT = findClearSpot();
+  const hx = Math.floor(SPOT.x), hz = Math.floor(SPOT.z) - 6; // スポットの少し先に建てる
+  const gy = groundH(hx, hz);
+  house.cx = hx; house.cz = hz; house.gy = gy;
+  // 整地: 建築予定地の周囲の木(幹・葉)を伐採してカメラの視界を確保
+  for (let x = Math.max(0, hx - 10); x < Math.min(W, hx + 11); x++)
+    for (let z = Math.max(0, hz - 10); z < Math.min(D, hz + 11); z++)
+      for (let y = 0; y < H; y++) {
+        const b = blocks[idx(x, y, z)];
+        if (b === WOOD || b === LEAF) blocks[idx(x, y, z)] = AIR;
+      }
+  dirty = true;
+  const plan = [];
+  // 壁: 5x5の外周を高さ3、正面(z大きい側)中央はドア穴(高さ2つぶん空ける)
+  for (let ly = 0; ly < 3; ly++) {
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      const edge = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+      if (!edge) continue;
+      if (dx === 0 && dz === 2 && ly < 2) continue;  // ドア
+      plan.push([hx + dx, gy + ly, hz + dz, PLANK]);
+    }
+  }
+  // 屋根: 5x5を敷いて、その上に3x3、1x1で段々ピラミッド
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++)
+    plan.push([hx + dx, gy + 3, hz + dz, WOOD]);
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++)
+    plan.push([hx + dx, gy + 4, hz + dz, WOOD]);
+  plan.push([hx, gy + 5, hz, WOOD]);
+  house.plan = plan;
+}
+function stepHouse(t, dt) {
+  if (!house.plan) buildHousePlan();
+  player.vel.set(0, 0, 0);
+  // 3秒静観 → 0.28秒に1ブロック設置 → 完成後も旋回継続
+  if (t > 3 && house.placed < house.plan.length) {
+    house.timer += dt;
+    while (house.timer > 0.28 && house.placed < house.plan.length) {
+      house.timer -= 0.28;
+      const [x, y, z, b] = house.plan[house.placed++];
+      if (inW(x, y, z)) blocks[idx(x, y, z)] = b;
+      dirty = true;
+      stats.placed++;
+    }
+  }
+  // カメラ: 家の周りをゆっくり旋回 (建築が進むほど少し上へ)
+  const prog = house.plan ? house.placed / house.plan.length : 0;
+  const a = t * 0.22 + 0.8;
+  const r = 11;
+  const x = house.cx + Math.cos(a) * r, z = house.cz + Math.sin(a) * r;
+  player.pos.set(x, house.gy + 4 + prog * 4, z);
+  player.yaw = yawTo(x, z, house.cx, house.cz);
+  player.pitch = -0.22 - prog * 0.1;
+}
+
+// ---- モブ (羊/住民) ----
+// ?mobs=sheep01(バグ羊) | sheep(修正版) | villager(住民+家)
+// mode=mob と組み合わせて使う (カメラはモブを追う)
+const MOBS = P.get('mobs') || '';
+const mobList = [];
+function boxMesh(w, h, d, color) {
+  return new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshLambertMaterial({ color }));
+}
+function makeSheep() {
+  const g = new THREE.Group();
+  const body = boxMesh(1.0, 0.85, 1.5, 0xeeeeee); body.position.y = 0.95; g.add(body);
+  const head = boxMesh(0.55, 0.55, 0.55, 0xeeeeee);
+  head.position.set(0, 1.25, -0.95); g.add(head);
+  const face = boxMesh(0.42, 0.42, 0.1, 0xd8a8a0);
+  face.position.set(0, 1.25, -1.24); g.add(face);
+  for (const [lx, lz] of [[-0.32, -0.5], [0.32, -0.5], [-0.32, 0.5], [0.32, 0.5]]) {
+    const leg = boxMesh(0.22, 0.65, 0.22, 0x555555);
+    leg.position.set(lx, 0.32, lz); g.add(leg);
+  }
+  g.userData = { head, think: 0, heading: rng() * Math.PI * 2, graze: 0, speed: 0.7 };
+  return g;
+}
+function makeVillager() {
+  const g = new THREE.Group();
+  const robe = boxMesh(0.72, 1.35, 0.48, 0x7a5a3a); robe.position.y = 0.85; g.add(robe);
+  const arms = boxMesh(0.95, 0.22, 0.3, 0x6b4d30); arms.position.set(0, 1.18, -0.1); g.add(arms);
+  const head = boxMesh(0.58, 0.58, 0.58, 0xc8a080); head.position.y = 1.85; g.add(head);
+  const nose = boxMesh(0.13, 0.34, 0.14, 0xb89070); nose.position.set(0, 1.76, -0.34); g.add(nose);
+  const brow = boxMesh(0.5, 0.09, 0.06, 0x5a3f28); brow.position.set(0, 2.0, -0.31); g.add(brow);
+  g.userData = { think: 0, heading: rng() * Math.PI * 2, stare: 0, speed: 0.55 };
+  return g;
+}
+function spawnMobs() {
+  if (!MOBS) return;
+  if (!SPOT) SPOT = findClearSpot();
+  const cx = SPOT.x, cz = SPOT.z;
+  const wantSheep = MOBS.startsWith('sheep') || MOBS === 'all';
+  const wantVillager = MOBS === 'villager' || MOBS === 'all';
+  if (wantVillager || MOBS === 'all') {
+    buildHousePlan();
+    for (const [x, y, z, b] of house.plan) if (inW(x, y, z)) blocks[idx(x, y, z)] = b;
+    house.placed = house.plan.length;
+    dirty = true;
+  }
+  if (wantSheep) {
+    for (let i = 0; i < 6; i++) {
+      const s = makeSheep();
+      const x = cx + (rng() - 0.5) * 10, z = cz + (rng() - 0.5) * 8;
+      s.position.set(x, groundH(x, z), z);
+      s.userData.kind = i;
+      s.userData.type = 'sheep';
+      scene.add(s); mobList.push(s);
+    }
+  }
+  if (wantVillager) {
+    for (let i = 0; i < 4; i++) {
+      const v = makeVillager();
+      const x = house.cx + (rng() - 0.5) * 9, z = house.cz + 2 + (rng() - 0.5) * 7;
+      v.position.set(x, groundH(x, z), z);
+      v.userData.kind = i;
+      v.userData.type = 'villager';
+      scene.add(v); mobList.push(v);
+    }
+  }
+}
+function stepMobs(t, dt) {
+  for (const m of mobList) {
+    const u = m.userData;
+    if (MOBS === 'sheep01') {
+      // バグ羊ショーケース: 回る/巨大/埋まる/浮く/震える
+      const gh = groundH(m.position.x, m.position.z);
+      if (u.kind === 0) { m.rotation.y += 6 * dt; m.position.y = gh; }
+      else if (u.kind === 1) { m.scale.setScalar(2.6); m.position.y = gh; }
+      else if (u.kind === 2) { m.position.y = gh - 0.75; m.rotation.y += 0.4 * dt; }
+      else if (u.kind === 3) { m.position.y = gh + 2.6 + Math.sin(t * 2 + 1) * 0.4; }
+      else if (u.kind === 4) {
+        m.position.x += (rng() - 0.5) * 0.12; m.position.z += (rng() - 0.5) * 0.12;
+        m.position.y = gh;
+      } else { m.position.y = gh; m.rotation.x = Math.PI; }  // 逆さの羊
+      continue;
+    }
+    // 通常挙動: ふらふら歩く (type別: 羊=草食む / 住民=凝視・壁ドン)
+    u.think -= dt;
+    if (u.think <= 0) {
+      u.think = 2 + rng() * 3;
+      u.heading += (rng() - 0.5) * 2.2;
+      if (u.type === 'sheep' && rng() < 0.35) u.graze = 1.6;   // 草を食べる
+      if (u.type === 'villager' && rng() < 0.3) u.stare = 2.2; // 一斉にこっちを見る
+    }
+    let move = true;
+    if (u.graze > 0) { u.graze -= dt; move = false; if (u.head) u.head.rotation.x = 0.7; }
+    else if (u.head) u.head.rotation.x = 0;
+    if (u.stare > 0) {
+      u.stare -= dt; move = false;
+      m.rotation.y = Math.atan2(player.pos.x - m.position.x, player.pos.z - m.position.z);
+    }
+    if (u.type === 'villager' && u.kind === 0) {
+      // 壁ドン住民: 家の東壁に向かって歩き続ける
+      const tx = house.cx + 2.9, tz = house.cz;
+      const dx = tx - m.position.x, dz = tz - m.position.z;
+      const dist = Math.hypot(dx, dz);
+      m.rotation.y = Math.atan2(dx, dz);
+      if (dist > 0.35) {
+        m.position.x += (dx / dist) * u.speed * dt;
+        m.position.z += (dz / dist) * u.speed * dt;
+      } else {
+        m.position.x += Math.sin(t * 9) * 0.02;  // ゴンゴンぶつかる振動
+      }
+      m.position.y = groundH(m.position.x, m.position.z) + Math.abs(Math.sin(t * 8)) * 0.05;
+      continue;
+    }
+    if (move) {
+      m.rotation.y = u.heading + Math.PI;
+      m.position.x += Math.sin(u.heading) * u.speed * dt;
+      m.position.z += Math.cos(u.heading) * u.speed * dt;
+      // 領域から出ない
+      const cx = u.type === 'villager' ? house.cx : SPOT.x;
+      const cz = u.type === 'villager' ? house.cz + 2 : SPOT.z;
+      if (Math.hypot(m.position.x - cx, m.position.z - cz) > 9) {
+        u.heading = Math.atan2(cx - m.position.x, cz - m.position.z);
+      }
+      m.position.y = groundH(m.position.x, m.position.z)
+        + (u.type === 'sheep' ? Math.abs(Math.sin(t * 6 + m.userData.kind)) * 0.06 : 0);
+    }
+  }
+}
+function stepMobCamera(t) {
+  // モブ観察カメラ: 中心をゆっくり旋回 (all=村全景をやや引きで)
+  const useHouse = MOBS === 'villager' || MOBS === 'all';
+  const cx = useHouse ? house.cx : SPOT.x;
+  const cz = useHouse ? (MOBS === 'all' ? house.cz + 3 : house.cz) : SPOT.z;
+  const gh = groundH(cx, cz);
+  const r = MOBS === 'all' ? 16 : (MOBS === 'villager' ? 12 : 9);
+  const a = t * (MOBS === 'all' ? 0.12 : 0.16) + 2.1;
+  const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+  player.pos.set(x, gh + (MOBS === 'all' ? 8 : MOBS === 'villager' ? 5 : 3.2), z);
+  player.yaw = yawTo(x, z, cx, cz);
+  player.pitch = MOBS === 'all' ? -0.38 : MOBS === 'villager' ? -0.3 : -0.24;
+  player.vel.set(0, 0, 0);
+}
+
+// ---- メインループ ----
+genWorld();
+buildMats();
+rebuildWorld();
+buildHotbar();
+spawnMobs();
+let last = performance.now();
+let simT = SKIP;
+// skip分だけデモを先送り (決定的に再現)
+if ((MODE === 'demo' || MODE === 'house') && SKIP > 0) {
+  const step = MODE === 'house' ? stepHouse : stepDemo;
+  for (let t = 0; t < SKIP; t += 1 / 60) step(t, 1 / 60);
+  if (dirty) { rebuildWorld(); dirty = false; }
+}
+function loop() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  simT += dt;
+  if (MODE === 'mob') {
+    stepMobs(simT, dt);
+    stepMobCamera(simT);
+  } else if (MODE === 'demo') {
+    stepDemo(simT, dt);
+  } else if (MODE === 'house') {
+    stepHouse(simT, dt);
+  } else {
+    if (mobList.length) stepMobs(simT, dt);
+    const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+    const s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+    stepPhysics(dt, f, s, keys.Space);
+  }
+  if (dirty) { rebuildWorld(); dirty = false; }
+  camera.position.copy(player.pos);
+  camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+  // v0.1はカメラが小刻みに震えるバグ再現
+  if (VER === '01') camera.position.y += Math.sin(simT * 47) * 0.06;
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+window.__gameState = () => ({
+  t: simT, ver: VER, mode: MODE,
+  broken: stats.broken, placed: stats.placed,
+  faces: worldGroup ? worldGroup.children.length : 0,
+});
+
+// ---- タイトル画面 ----
+const titleEl = document.getElementById('title');
+const playBtn = document.getElementById('playbtn');
+if (IS_TOUCH || MODE !== 'play') {
+  playBtn.style.display = 'none';
+  document.getElementById('mobilenote').style.display = 'block';
+  if (!IS_TOUCH) document.getElementById('mobilenote').textContent = '自動デモ表示中です';
+  // タップ/クリックでタイトルを閉じて観賞
+  titleEl.addEventListener('click', (e) => {
+    if (e.target.tagName !== 'A') titleEl.style.display = 'none';
+  });
+} else {
+  playBtn.addEventListener('click', () => {
+    titleEl.style.display = 'none';
+    renderer.domElement.requestPointerLock();
+  });
+}
+loop();
+</script>
+</body>
+</html>
